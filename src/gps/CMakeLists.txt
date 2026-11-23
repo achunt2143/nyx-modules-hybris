@@ -33,6 +33,6 @@ webos_add_compiler_flags(ALL ${GLIBUTIL_CFLAGS_OTHER})
 # so this has to build nyxGpsMain.module exactly as nyx-modules' serial module
 # does. The two never coexist: NYXMOD_OW_GPS selects one or the other.
 webos_build_nyx_module(GpsMain
-                       SOURCES gps.c gnss_binder.c
+                       SOURCES gps.c gnss_binder.c gnss_aidl.c
                        LIBRARIES ${GLIB2_LDFLAGS} ${PMLOG_LDFLAGS} ${NYXLIB_LDFLAGS}
                                  ${GBINDER_LDFLAGS} ${GLIBUTIL_LDFLAGS})

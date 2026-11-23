@@ -42,9 +42,15 @@
  *
  * The instance is looked up newest-first so the log names the version actually
  * in use, which is the first thing anyone debugging a device will want.
+ *
+ * From Android 14 a vendor offers no HIDL GNSS service at all, only the AIDL
+ * android.hardware.gnss.IGnss on /dev/binder. gnss_binder_init() falls back to
+ * gnss_aidl.c for that, and while it is the binding every call below is handed
+ * to it. The HIDL path is untouched and still tried first.
  */
 
 #include "gnss_binder.h"
+#include "gnss_aidl.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1422,6 +1428,10 @@ bool gnss_binder_init(const gnss_binder_callbacks *callbacks, void *user_data)
 	if (!callbacks)
 		return false;
 
+	/* Bound to the AIDL HAL already: it keeps its own binding, and rebinds it itself. */
+	if (gnss_aidl_active())
+		return gnss_aidl_init(callbacks, user_data);
+
 	/*
 	 * A binding whose HAL has since died is worse than no binding at all:
 	 * every transaction on it fails, yet the early return below would still
@@ -1459,9 +1469,14 @@ bool gnss_binder_init(const gnss_binder_callbacks *callbacks, void *user_data)
 	}
 
 	if (!gnss_binder_bind_service()) {
-		nyx_error(MSGID_NYX_HYBRIS_GPS_NO_HAL, 0,
-		          "No android.hardware.gnss service found on /dev/hwbinder");
 		gnss_binder_cleanup();
+
+		/* No HIDL service: an Android 14+ vendor only has the AIDL one, on /dev/binder. */
+		if (gnss_aidl_init(callbacks, user_data))
+			return true;
+
+		nyx_error(MSGID_NYX_HYBRIS_GPS_NO_HAL, 0,
+		          "No android.hardware.gnss service found: no HIDL one on /dev/hwbinder, no AIDL one on /dev/binder");
 		return false;
 	}
 
@@ -1511,6 +1526,9 @@ bool gnss_binder_init(const gnss_binder_callbacks *callbacks, void *user_data)
 
 bool gnss_binder_start(void)
 {
+	if (gnss_aidl_active())
+		return gnss_aidl_start();
+
 	if (!g_gnss.client)
 		return false;
 
@@ -1539,6 +1557,9 @@ bool gnss_binder_start(void)
 
 bool gnss_binder_stop(void)
 {
+	if (gnss_aidl_active())
+		return gnss_aidl_stop();
+
 	if (!g_gnss.client)
 		return false;
 
@@ -1552,6 +1573,10 @@ bool gnss_binder_set_position_mode(uint32_t mode, uint32_t recurrence,
                                    uint32_t preferred_time_ms)
 {
 	GBinderLocalRequest *req;
+
+	if (gnss_aidl_active())
+		return gnss_aidl_set_position_mode(mode, recurrence, min_interval_ms,
+		                                   preferred_accuracy_m, preferred_time_ms);
 
 	if (!g_gnss.client)
 		return false;
@@ -1571,6 +1596,9 @@ bool gnss_binder_inject_time(int64_t time_ms, int64_t time_reference_ms,
 {
 	GBinderLocalRequest *req;
 
+	if (gnss_aidl_active())
+		return gnss_aidl_inject_time(time_ms, time_reference_ms, uncertainty_ms);
+
 	if (!g_gnss.client)
 		return false;
 
@@ -1587,6 +1615,9 @@ bool gnss_binder_inject_location(double latitude, double longitude,
 {
 	GBinderLocalRequest *req;
 
+	if (gnss_aidl_active())
+		return gnss_aidl_inject_location(latitude, longitude, accuracy_m);
+
 	if (!g_gnss.client)
 		return false;
 
@@ -1601,6 +1632,11 @@ bool gnss_binder_inject_location(double latitude, double longitude,
 void gnss_binder_delete_aiding_data(uint32_t flags)
 {
 	GBinderLocalRequest *req;
+
+	if (gnss_aidl_active()) {
+		gnss_aidl_delete_aiding_data(flags);
+		return;
+	}
 
 	if (!g_gnss.client)
 		return;
@@ -2034,11 +2070,17 @@ bool gnss_binder_get_debug_data(char *dest, size_t dest_len)
 
 const char *gnss_binder_provider_name(void)
 {
+	if (gnss_aidl_active())
+		return gnss_aidl_provider_name();
+
 	return g_gnss.bound ? g_gnss.provider_name : NULL;
 }
 
 void gnss_binder_cleanup(void)
 {
+	/* Whichever backend is bound; the other has nothing to release. */
+	gnss_aidl_cleanup();
+
 	/*
 	 * Clear the callbacks first. Binder callbacks are delivered from
 	 * whichever thread runs the main loop the service manager is attached
